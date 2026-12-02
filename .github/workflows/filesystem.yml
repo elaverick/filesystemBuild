@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Install RPM build tools
         run: |
-          dnf install -y rpm-build rpmdevtools redhat-rpm-config coreutils findutils
+          dnf install -y rpm-build rpmdevtools redhat-rpm-config findutils
           dnf clean all
 
       - name: Check out repository
