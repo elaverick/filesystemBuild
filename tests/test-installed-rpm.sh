@@ -19,6 +19,7 @@ pass() { echo "PASS: $*"; }
 arch=$(rpm --eval '%{_arch}')
 lib=$(rpm --eval '%{_lib}')
 libdir=$(rpm --eval '%{_libdir}')
+lib64dir=$(rpm --eval '%{_lib64dir}')
 datadir=$(rpm --eval '%{_datadir}')
 bindir=$(rpm --eval '%{_bindir}')
 sbindir=$(rpm --eval '%{_sbindir}')
@@ -26,6 +27,7 @@ includedir=$(rpm --eval '%{_includedir}')
 libexecdir=$(rpm --eval '%{_libexecdir}')
 usrsrc=$(rpm --eval '%{_usrsrc}')
 
+echo "RPM platform macros: _arch=$arch _lib=$lib _libdir=$libdir _lib64dir=$lib64dir"
 [[ "$arch" == x86_64 ]] || fail "CI expects x86_64, got $arch"
 [[ "$lib" == lib64 && "$libdir" == /usr/lib64 ]] ||
     fail "RPM platform library macros unexpected: _lib=$lib _libdir=$libdir"
@@ -37,23 +39,36 @@ runtime_requires=$(rpm -qp --requires "$rpm_v1" | grep -v '^rpmlib(' || true)
 [[ -z "$runtime_requires" ]] || fail "Unexpected runtime dependencies: $runtime_requires"
 pass "No external runtime dependencies"
 
-# The package manifest must contain only directories and the intended links.
+# Assert the complete RPM manifest. This catches accidental payload growth
+# and keeps tests outside the binary package.
 manifest="$work/manifest"
+expected_manifest="$work/expected-manifest"
 rpm -qpl "$rpm_v1" | sort > "$manifest"
-while IFS= read -r path; do
-    [[ "$path" == /* ]] || fail "Non-absolute manifest path: $path"
-    case "$path" in
-        /bin|/sbin|/lib|/lib64|/var/run|/var/lock) ;;
-        *)
-            [[ "$path" != *passwd* && "$path" != *group* ]] ||
-                fail "Account database unexpectedly packaged: $path"
-            ;;
-    esac
-done < "$manifest"
-if rpm -qpl "$rpm_v1" | grep -E '^/(etc/(profile|inputrc|hosts|fstab|mtab|sysconfig|modprobe\.d)|mnt/(cdrom|hgfs)|run/media|var/log/(btmp|lastlog|wtmp))(/|$)' >/dev/null; then
-    fail "Legacy configuration or hardware-specific path in manifest"
+expected=(
+    /bin /sbin /lib
+    /boot /dev /etc /etc/opt /home /media /mnt /opt /proc /root
+    /run /run/lock /srv /sys /tmp /usr /var
+    "$bindir" "$includedir" /usr/lib "$libexecdir" "$sbindir"
+    "$datadir" "$usrsrc"
+    /usr/local /usr/local/bin /usr/local/etc /usr/local/games
+    /usr/local/include /usr/local/lib /usr/local/man /usr/local/sbin
+    /usr/local/share /usr/local/src
+    "$datadir/doc" "$datadir/info" "$datadir/locale" "$datadir/man"
+    "$datadir/man/man1" "$datadir/man/man2" "$datadir/man/man3"
+    "$datadir/man/man4" "$datadir/man/man5" "$datadir/man/man6"
+    "$datadir/man/man7" "$datadir/man/man8" "$datadir/misc"
+    "$datadir/terminfo" "$datadir/zoneinfo"
+    /var/cache /var/lib /var/local /var/log /var/opt /var/spool /var/tmp
+    /var/run /var/lock
+)
+if [[ "$lib" == lib64 ]]; then
+    expected+=(/lib64 "$libdir")
 fi
-pass "Manifest excludes account databases and legacy configuration"
+printf '%s\n' "${expected[@]}" | sort > "$expected_manifest"
+if ! diff -u "$expected_manifest" "$manifest"; then
+    fail "RPM manifest differs from the documented filesystem policy"
+fi
+pass "Exact RPM manifest matches filesystem policy"
 
 rpm --root "$root" --dbpath /var/lib/rpm --initdb
 rpm --root "$root" --nodeps --noscripts --notriggers -i "$rpm_v1"
@@ -93,7 +108,6 @@ done
 check_dir /root 750
 check_dir /tmp 1777
 check_dir /var/tmp 1777
-
 if [[ "$lib" == lib64 ]]; then
     check_dir /usr/lib64 755
     check_link /lib64 usr/lib64
@@ -105,7 +119,7 @@ check_link /var/run ../run
 check_link /var/lock ../run/lock
 pass "Directory presence, ownership, modes and symlink targets"
 
-# The runtime mount points must be empty except for the static /run/lock.
+# Runtime mount points must be empty except for the static /run/lock.
 for path in /dev /proc /sys; do
     [[ -z "$(find "$root$path" -mindepth 1 -print -quit)" ]] ||
         fail "Runtime mount point is populated: $path"
@@ -117,16 +131,15 @@ pass "Runtime mount points are empty"
 # Resolve every packaged symlink and reject loops or dangling targets.
 while IFS= read -r path; do
     [[ -L "$root$path" ]] || continue
-    resolved=$(readlink -e "$root$path") || fail "Unresolvable symlink: $path"
-    [[ -n "$resolved" ]] || fail "Empty symlink resolution: $path"
+    readlink -e "$root$path" >/dev/null || fail "Unresolvable symlink: $path"
 done < "$manifest"
 if find -L "$root" -type l -print -quit 2>/dev/null | grep -q .; then
     fail "Circular or dangling symlink detected"
 fi
 pass "No circular or dangling symlinks"
 
-# Check the RPM database owns every packaged path and that no unexpected
-# regular files were installed by this directory-only package.
+# Verify RPM database ownership and ensure the payload contains no regular
+# files: every entry is a directory or one of the explicit compatibility links.
 while IFS= read -r path; do
     rpm --root "$root" -qf "$path" >/dev/null 2>&1 ||
         fail "RPM database does not own $path"
@@ -135,7 +148,6 @@ while IFS= read -r path; do
 done < "$manifest"
 pass "RPM ownership matches the installed manifest"
 
-# Reinstall and then upgrade to a separately built higher package version.
 rpm --root "$root" --nodeps --noscripts --notriggers -i --replacepkgs "$rpm_v1"
 pass "Reinstallation"
 

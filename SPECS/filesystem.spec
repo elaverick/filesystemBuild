@@ -128,11 +128,11 @@ ln -s ../run/lock %{buildroot}/var/lock
 %dir /var
 
 # usr-merge compatibility links.
-/bin
-/sbin
-/lib
+ /bin
+ /sbin
+ /lib
 %if "%{_lib}" == "lib64"
-/lib64
+ /lib64
 %endif
 
 # Stable /usr hierarchy.
